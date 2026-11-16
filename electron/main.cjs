@@ -69,6 +69,8 @@ const { searchConferencePapers } = require("./conferences.cjs");
 const skillCatalog = require("./skill-catalog.cjs");
 const speech = require("./speech.cjs");
 const store = require("./store.cjs");
+const { createWorkspaceIpc } = require("./workspace-context.cjs");
+const { registerProjectResultCommands } = require("./project-result-commands.cjs");
 const workspaceFiles = require("./workspace-files.cjs");
 const latexWorkspace = require("./latex-workspace.cjs");
 const { preparePaperReader } = require("./library-reader.cjs");
@@ -1174,6 +1176,9 @@ app.whenReady().then(async () => {
   ipcMain.handle("web-search:get-config", () => webSearch.getPublicWebSearchConfig());
 
   ipcMain.handle("web-search:save-config", (_event, input = {}) => webSearch.saveWebSearchConfig(input));
+
+  const projectResultIpc = createWorkspaceIpc({ ipcMain, store, workspaceForEvent: event => windowWorkspaces.get(event.sender.id) });
+  registerProjectResultCommands({ ipcMain: projectResultIpc, store });
 
   ipcMain.handle("library:list", (_event, input = {}) => store.listLibraries(input.projectId ?? null));
 
