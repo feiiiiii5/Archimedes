@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Dialog } from "./Dialog";
 import { InlineNotice } from "./InlineNotice";
 import { useUISettings } from "./i18n";
-import { indexBibliographyBatch, citationKeyIdentity, exportBibliography, matchBibliographyPaper, metadataDifferences, parseBibliography, type BibliographyBridge, type BibliographyPaper, type MetadataPatch } from "./bibliography";
+import { indexBibliographyBatch, citationKeyIdentity, exportBibliography, matchBibliographyPaper, metadataDifferences, paperWithLearnedIdentifiers, parseBibliography, type BibliographyBridge, type BibliographyPaper, type MetadataPatch } from "./bibliography";
 import "./bibliography.css";
 
 export default function BibliographyDialog({ bridge, library, onClose, onChanged }: { bridge: ResearchDeskBridge; library: ResearchLibrary; onClose: () => void; onChanged: () => Promise<void> }) {
@@ -21,17 +21,19 @@ export default function BibliographyDialog({ bridge, library, onClose, onChanged
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const parsed = useMemo(() => parseBibliography(input, t), [input, t]);
-  const repeatedRows = useMemo(() => indexBibliographyBatch(parsed.entries), [parsed.entries]);
+  const batch = useMemo(() => indexBibliographyBatch(parsed.entries), [parsed.entries]);
   const matches = useMemo(() => parsed.entries.map((entry, index) => {
-    const existing = matchBibliographyPaper(entry.paper, targetPapers, { strongOnly: true })
-      || matchBibliographyPaper(entry.paper, projectPapers, { strongOnly: true })
-      || matchBibliographyPaper(entry.paper, known, { strongOnly: true })
-      || matchBibliographyPaper(entry.paper, targetPapers)
-      || matchBibliographyPaper(entry.paper, projectPapers)
-      || matchBibliographyPaper(entry.paper, known);
-    const duplicate = repeatedRows.has(index);
-    return { entry, existing, duplicate, differences: existing ? metadataDifferences(entry.paper, existing) : {} };
-  }), [parsed.entries, repeatedRows, known, targetPapers, projectPapers]);
+    const candidate = batch.representatives.get(index) ?? entry.paper;
+    const existing = matchBibliographyPaper(candidate, targetPapers, { strongOnly: true })
+      || matchBibliographyPaper(candidate, projectPapers, { strongOnly: true })
+      || matchBibliographyPaper(candidate, known, { strongOnly: true })
+      || matchBibliographyPaper(candidate, targetPapers)
+      || matchBibliographyPaper(candidate, projectPapers)
+      || matchBibliographyPaper(candidate, known);
+    const duplicate = batch.repeatedRows.has(index);
+    const differences = existing ? metadataDifferences(entry.paper, paperWithLearnedIdentifiers(existing, entry.paper, candidate)) : {};
+    return { entry, candidate, existing, duplicate, differences };
+  }), [batch, parsed.entries, known, targetPapers, projectPapers]);
   const preview = useMemo(() => {
     const pendingKeys = new Set<string>();
     return matches.map((row, index) => {
@@ -65,23 +67,31 @@ export default function BibliographyDialog({ bridge, library, onClose, onChanged
   async function apply() {
     setBusy(true); setError(""); setExportText("");
     try {
+      const savedInBatch = new Map<string, BibliographyPaper>();
       for (const [index, row] of preview.entries()) {
         if (!alive.current) break;
         if (!selected.has(index) || done.has(index) || row.duplicate || row.keyConflict) continue;
+        const latest = row.existing && (savedInBatch.get(row.existing.id) ?? row.existing);
+        // The preceding import may have made a formerly compatible title
+        // match conflict with this row's identifiers.
+        const existing = latest && matchBibliographyPaper(row.candidate, [latest]);
+        const reference = existing ? paperWithLearnedIdentifiers(existing, row.entry.paper, row.candidate) : row.candidate;
         const fields = repairs[index] || [];
-        const reference = {
-          ...(row.existing || row.entry.paper),
-          id: fields.includes("citekey") ? row.existing?.id : undefined,
+        let paper = await bridge.addLibraryPaper(library.id, {
+          ...reference,
+          id: fields.includes("citekey") ? existing?.id : undefined,
           source: "bibtex",
           citekey: row.entry.citekey,
           entry_type: row.entry.entryType,
-        };
-        const paper = await bridge.addLibraryPaper(library.id, reference);
+        });
         if (!alive.current) return;
-        if (row.existing && fields.length) {
+        const matchedExisting = existing?.id === paper.id;
+        if (matchedExisting && fields.length) {
           const patch = Object.fromEntries(fields.filter((field) => field in row.differences).map((field) => [field, row.differences[field as keyof MetadataPatch]]));
-          if (Object.keys(patch).length) await (bridge as BibliographyBridge).repairLibraryPaperMetadata(paper.id, patch);
+          if (Object.keys(patch).length) paper = await (bridge as BibliographyBridge).repairLibraryPaperMetadata(paper.id, patch);
         }
+        if (!alive.current) return;
+        savedInBatch.set(paper.id, paper);
         setDone((current) => new Set(current).add(index));
       }
       if (!alive.current) return;
