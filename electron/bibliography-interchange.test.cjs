@@ -464,6 +464,7 @@ test("browser BibTeX import leaves collection links and the old key intact on a 
     await bridge.deleteLibrary(source.id);
     await bridge.deleteLibrary(target.id);
   }
+});
 
 test("URL fields retain literal URI characters instead of text-mode TeX commands", () => {
   const url = "https://example.org/~alice/a_b?x=%2F&y=2#item";
@@ -492,4 +493,15 @@ test("a repeat import finds a previously stored TeX-accented title and offers to
     if (unmount) await unmount();
     data.close();
   }
+});
+
+test("a DOI-matched row can connect a subsequent arXiv alias without hiding a conflicting DOI", () => {
+  const batch = scope.parseBibliography([
+    "@article{a,title={First title},doi={10.1000/first}}",
+    "@article{b,title={Second title},doi={10.1000/first},eprint={2410.12345}}",
+    "@article{c,title={Second title},eprint={2410.12345}}",
+    "@article{d,title={Third title},doi={10.1000/other},eprint={2410.12345}}",
+  ].join("\n"));
+  assert.deepEqual([...scope.indexBibliographyBatch(batch.entries)], [1, 2]);
+  assert.equal(batch.entries[0].paper.arxiv_id, "");
 });
