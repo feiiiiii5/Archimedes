@@ -129,6 +129,36 @@ test("Infistar Gemini images use the native image endpoint and retain reference 
   assert.equal(result.image, "data:image/png;base64,YWJj");
 });
 
+test("Infistar Gemini image failures keep private header values out of diagnostics", async () => {
+  const input = {
+    references: Array(2).fill("data:image/png;base64,YWJj"),
+    plan: "a paper",
+    method: "direct",
+    model: "gemini-3-pro-image",
+  };
+  const baseConfig = { provider: "custom", baseUrl: "https://infistar.cc/v1", apiKey: "fixture-api-key" };
+  for (const [header, value, privateConfig] of [
+    ["X-Fixture-Tenant", "fixture-custom-header", { headers: { "X-Fixture-Tenant": "fixture-custom-header" } }],
+    ["X-Fixture-Session", "fixture-fixed-session", { sessionHeader: { name: "X-Fixture-Session", strategy: "fixed", value: "fixture-fixed-session" } }],
+  ]) {
+    await assert.rejects(generateBitmap(input, {
+      config: { ...baseConfig, ...privateConfig },
+      fetchImpl: async (_url, options) => {
+        assert.equal(options.headers[header], value);
+        return Response.json({
+          responseId: value,
+          candidates: [{ finishReason: value, finishMessage: value, content: { parts: [{ text: baseConfig.apiKey }] } }],
+        });
+      },
+    }), (error) => {
+      assert.match(error.message, /^Gemini returned no image \(NO_IMAGE\)\./);
+      assert.ok(!error.message.includes(value));
+      assert.ok(!error.message.includes(baseConfig.apiKey));
+      return true;
+    });
+  }
+});
+
 test("reconstruction requires valid dimensions and multiple scene objects", async () => {
   const image = "data:image/png;base64,YWJj";
   const deps = { config, complete: async () => ({ content: '{"nodes":[{"type":"rect"},{"type":"text"}]}' }) };

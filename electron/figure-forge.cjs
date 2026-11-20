@@ -1,4 +1,4 @@
-const { buildModelRequestOptions } = require("./model-request-headers.cjs");
+const { buildModelRequestOptions, hasPrivateHeaderValues } = require("./model-request-headers.cjs");
 const { parseModelResponseJson, readModelResponseJson } = require("./model-response-json.cjs");
 
 const MAX_PAPER_CHARS = 60_000;
@@ -204,7 +204,7 @@ async function generateBitmap(input, { config, fetchImpl = fetch }) {
     if (text.length > 30_000_000) throw new Error("Generated image response is too large.");
     const json = parseModelResponseJson(text);
     if (nativeGemini) {
-      const item = geminiImageResult(json);
+      const item = geminiImageResult(json, { includeProviderDiagnostics: !hasPrivateHeaderValues(config) });
       if (!/^image\/(png|jpeg|webp)$/.test(item.mimeType) || !/^[A-Za-z0-9+/]+={0,2}$/.test(item.b64_json)) throw new Error("Gemini returned an unsupported image.");
       return { image: `data:${item.mimeType};base64,${item.b64_json}`, requestedSize: "" };
     }

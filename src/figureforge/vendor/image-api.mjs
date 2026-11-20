@@ -129,7 +129,7 @@ export function geminiImageRequest(base, model, prompt, references=[], options={
     }}};
 }
 
-export function geminiImageResult(data, {requestId='',locale='en'}={}){
+export function geminiImageResult(data, {requestId='',locale='en',includeProviderDiagnostics=true}={}){
   const candidates=Array.isArray(data?.candidates)?data.candidates:[];
   const partsOf=candidate=>Array.isArray(candidate?.content?.parts)?candidate.content.parts:[];
   for(const candidate of candidates){
@@ -141,11 +141,14 @@ export function geminiImageResult(data, {requestId='',locale='en'}={}){
       if(typeof image?.data==='string' && image.data.trim() && /^image\//i.test(mime)) return {b64_json:image.data,mimeType:mime};
     }
   }
-  const reason=data?.promptFeedback?.blockReason || candidates[0]?.finishReason || 'NO_IMAGE';
-  const detail=candidates.flatMap(candidate=>[
-    candidate?.finishMessage,...partsOf(candidate).filter(part=>!part?.thought).map(part=>part?.text)
-  ]).filter(value=>typeof value==='string' && value.trim()).join(' ').replace(/\s+/g,' ').slice(0,700);
-  const id=String(data?.responseId||requestId||'').slice(0,160);
+  let reason='NO_IMAGE', detail='', id='';
+  if(includeProviderDiagnostics){
+    reason=data?.promptFeedback?.blockReason || candidates[0]?.finishReason || reason;
+    detail=candidates.flatMap(candidate=>[
+      candidate?.finishMessage,...partsOf(candidate).filter(part=>!part?.thought).map(part=>part?.text)
+    ]).filter(value=>typeof value==='string' && value.trim()).join(' ').replace(/\s+/g,' ').slice(0,700);
+    id=String(data?.responseId||requestId||'').slice(0,160);
+  }
   const zh=locale==='zh';
   const message=(zh?`Gemini 响应中没有可用图片（${reason}）。`:`Gemini returned no image (${reason}). `)
     +(reason==='STOP'?(zh?'STOP 表示响应正常结束，不代表已生成图片。':'STOP means the response ended, not that an image was generated. '):'')
