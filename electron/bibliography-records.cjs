@@ -31,18 +31,21 @@ function conflictingIdentifiers(first, second) {
   return Object.entries(identifier).some(([key, normalize]) => normalize(first[key]) && normalize(second[key]) && normalize(first[key]) !== normalize(second[key]));
 }
 
-function findImportMatch(db, paper, canonicalKey, { libraryId, projectId } = {}) {
+function findImportMatch(db, paper, canonicalKey, { libraryId, projectId, cloudPaperId } = {}) {
   // A local PDF's content hash is its identity; equal filenames are not duplicates.
   if (canonicalKey.startsWith("local-pdf:")) return db.prepare("SELECT * FROM papers WHERE canonical_key = ?").get(canonicalKey) || null;
-  const fields = 'papers.id, papers.canonical_key, papers.title, papers.authors_json, papers.year, papers.s2_id, papers.arxiv_id, papers.doi';
+  const fields = 'papers.id, papers.canonical_key, papers.title, papers.authors_json, papers.year, papers.s2_id, papers.arxiv_id, papers.doi, papers.cloud_paper_id';
   const ownLibrary = libraryId ? db.prepare(`SELECT ${fields} FROM papers JOIN library_papers ON library_papers.paper_id = papers.id
     WHERE library_papers.library_id = ? ORDER BY library_papers.added_at, papers.id`).all(libraryId) : [];
   const ownProject = projectId ? db.prepare(`SELECT DISTINCT ${fields} FROM papers JOIN library_papers ON library_papers.paper_id = papers.id
     JOIN libraries ON libraries.id = library_papers.library_id WHERE libraries.project_id = ? ORDER BY papers.id`).all(projectId) : [];
+  // A bibliographic match may reuse an unlinked local record. Each cloud record
+  // has its own edit timestamps and annotations even when two share a DOI.
+  const sameCloudIdentity = row => !cloudPaperId || !row.cloud_paper_id || row.cloud_paper_id === cloudPaperId;
   const strong = rows => {
     for (const [key, normalize] of Object.entries(identifier)) {
       const value = normalize(paper[key]);
-      if (value) { const match = rows.find(row => normalize(row[key]) === value && !conflictingIdentifiers(row, paper)); if (match) return match; }
+      if (value) { const match = rows.find(row => sameCloudIdentity(row) && normalize(row[key]) === value && !conflictingIdentifiers(row, paper)); if (match) return match; }
     }
     return null;
   };
@@ -53,7 +56,7 @@ function findImportMatch(db, paper, canonicalKey, { libraryId, projectId } = {})
   if (exact && !titleKey && conflictingIdentifiers(exact, paper)) throw new Error("The imported identifiers conflict with the existing paper. Review its metadata before importing.");
   if (exact && strong([exact])) return exact;
   const title = titleIdentity(paper.title);
-  const compatible = row => !conflictingIdentifiers(row, paper) && compatibleTitleMetadata(row, paper);
+  const compatible = row => sameCloudIdentity(row) && !conflictingIdentifiers(row, paper) && compatibleTitleMetadata(row, paper);
   const weak = rows => title ? rows.find(row => titleIdentity(row.title) === title && compatible(row)) || null : null;
   const legacyKey = `title:${title}`;
   const fingerprintMatches = exact && titleKey && canonicalKey !== legacyKey && canonicalKey === canonicalTitleKey(paper);
