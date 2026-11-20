@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Dialog } from "./Dialog";
 import { InlineNotice } from "./InlineNotice";
 import { useUISettings } from "./i18n";
-import { indexBibliographyBatch, citationKeyIdentity, exportBibliography, matchBibliographyPaper, metadataDifferences, paperWithLearnedIdentifiers, parseBibliography, type BibliographyBridge, type BibliographyPaper, type MetadataPatch } from "./bibliography";
+import { indexBibliographyBatch, citationKeyIdentity, exportBibliography, hasConflictingBibliographyIdentifiers, matchBibliographyPaper, metadataDifferences, paperWithLearnedIdentifiers, parseBibliography, type BibliographyBridge, type BibliographyPaper, type MetadataPatch } from "./bibliography";
 import "./bibliography.css";
 
 export default function BibliographyDialog({ bridge, library, onClose, onChanged }: { bridge: ResearchDeskBridge; library: ResearchLibrary; onClose: () => void; onChanged: () => Promise<void> }) {
@@ -31,8 +31,9 @@ export default function BibliographyDialog({ bridge, library, onClose, onChanged
       || matchBibliographyPaper(candidate, projectPapers)
       || matchBibliographyPaper(candidate, known);
     const duplicate = batch.repeatedRows.has(index);
+    const identifierConflict = batch.conflictingRows.has(index);
     const differences = existing ? metadataDifferences(entry.paper, paperWithLearnedIdentifiers(existing, entry.paper, candidate)) : {};
-    return { entry, candidate, existing, duplicate, differences };
+    return { entry, candidate, existing, duplicate, identifierConflict, differences };
   }), [batch, parsed.entries, known, targetPapers, projectPapers]);
   const preview = useMemo(() => {
     const pendingKeys = new Set<string>();
@@ -41,8 +42,9 @@ export default function BibliographyDialog({ bridge, library, onClose, onChanged
       const key = citationKeyIdentity(!updateKey && row.existing?.citekey ? row.existing.citekey : row.entry.citekey);
       const keyConflict = pendingKeys.has(key) || targetPapers.some((paper) =>
         paper.id !== row.existing?.id && paper.citekey && citationKeyIdentity(paper.citekey) === key);
-      if (selected.has(index) && !done.has(index) && !row.duplicate && !keyConflict) pendingKeys.add(key);
-      return { ...row, keyConflict };
+      const blocked = row.duplicate || row.identifierConflict || keyConflict;
+      if (selected.has(index) && !done.has(index) && !blocked) pendingKeys.add(key);
+      return { ...row, keyConflict, blocked };
     });
   }, [matches, repairs, selected, done, targetPapers]);
   useEffect(() => {
@@ -70,11 +72,11 @@ export default function BibliographyDialog({ bridge, library, onClose, onChanged
       const savedInBatch = new Map<string, BibliographyPaper>();
       for (const [index, row] of preview.entries()) {
         if (!alive.current) break;
-        if (!selected.has(index) || done.has(index) || row.duplicate || row.keyConflict) continue;
+        if (!selected.has(index) || done.has(index) || row.blocked) continue;
         const latest = row.existing && (savedInBatch.get(row.existing.id) ?? row.existing);
-        // The preceding import may have made a formerly compatible title
-        // match conflict with this row's identifiers.
-        const existing = latest && matchBibliographyPaper(row.candidate, [latest]);
+        // Keep the resolved paper after an earlier title repair. Only a new
+        // identifier contradiction can invalidate this match within the batch.
+        const existing = latest && !hasConflictingBibliographyIdentifiers(row.candidate, latest) ? latest : undefined;
         const reference = existing ? paperWithLearnedIdentifiers(existing, row.entry.paper, row.candidate) : row.candidate;
         const fields = repairs[index] || [];
         const importReference = {
@@ -84,7 +86,9 @@ export default function BibliographyDialog({ bridge, library, onClose, onChanged
           citekey: row.entry.citekey,
           entry_type: row.entry.entryType,
         };
-        let paper = await bridge.addLibraryPaper(library.id, importReference);
+        const alreadyLinked = existing && reference === existing && savedInBatch.has(existing.id)
+          && existing.citekey && !fields.includes("citekey");
+        let paper = alreadyLinked ? existing : await bridge.addLibraryPaper(library.id, importReference);
         if (!alive.current) return;
         const matchedExisting = existing?.id === paper.id;
         if (matchedExisting && fields.length) {
@@ -123,15 +127,15 @@ export default function BibliographyDialog({ bridge, library, onClose, onChanged
     {error && <InlineNotice tone="danger">{error}</InlineNotice>}
     {parsed.warnings.map((warning, index) => <InlineNotice tone="warning" key={index}>{warning}</InlineNotice>)}
     {preview.map((row, index) => <article className="external-paper" key={index}>
-      <div><label><input type="checkbox" checked={selected.has(index) && !row.duplicate && !row.keyConflict} disabled={busy || done.has(index) || row.duplicate || row.keyConflict} onChange={(event) => setSelected((current) => { const next = new Set(current); if (event.target.checked) next.add(index); else next.delete(index); return next; })} />{row.entry.citekey}: {row.entry.paper.title}</label>
-        <small>{t(row.keyConflict ? "Citation key conflict: edit the source before importing" : row.duplicate ? "Duplicate in this import" : row.existing ? Object.keys(row.differences).length ? "Existing paper with metadata differences" : "Existing paper" : "New paper")}{done.has(index) ? ` · ${t("Imported")}` : ""}</small>
-        {!row.duplicate && !row.keyConflict && row.entry.exportLoss?.locatorFields.length ? <InlineNotice tone="warning">{t("BibTeX export omits {fields} from this reference.", { fields: row.entry.exportLoss.locatorFields.join(", ") })}</InlineNotice> : null}
-        {!row.duplicate && !row.keyConflict && row.entry.exportLoss?.literalAuthors.length ? <InlineNotice tone="warning">{t("BibTeX export drops the grouping around {authors}. Citation labels and sorting may change.", { authors: row.entry.exportLoss.literalAuthors.join(", ") })}</InlineNotice> : null}
-        {row.existing?.citekey && row.existing.citekey !== row.entry.citekey && <label><input type="checkbox" disabled={busy || done.has(index)} checked={(repairs[index] || []).includes("citekey")} onChange={(event) => setRepairs((current) => ({ ...current, [index]: event.target.checked ? [...(current[index] || []), "citekey"] : (current[index] || []).filter((name) => name !== "citekey") }))} />{t("Replace citation key explicitly")}: {row.existing.citekey} → {row.entry.citekey}</label>}
-        {row.existing && Object.entries(row.differences).map(([field, value]) => <label key={field}><input type="checkbox" disabled={busy || done.has(index)} checked={(repairs[index] || []).includes(field)} onChange={(event) => setRepairs((current) => ({ ...current, [index]: event.target.checked ? [...(current[index] || []), field] : (current[index] || []).filter((name) => name !== field) }))} />{t("Repair selected metadata")}: {field}: {JSON.stringify(row.existing![field as keyof MetadataPatch])} → {JSON.stringify(value)}</label>)}
+      <div><label><input type="checkbox" checked={selected.has(index) && !row.blocked} disabled={busy || done.has(index) || row.blocked} onChange={(event) => setSelected((current) => { const next = new Set(current); if (event.target.checked) next.add(index); else next.delete(index); return next; })} />{row.entry.citekey}: {row.entry.paper.title}</label>
+        <small>{t(row.identifierConflict ? "Conflicting DOI or arXiv IDs: edit the source before importing" : row.keyConflict ? "Citation key conflict: edit the source before importing" : row.duplicate ? "Duplicate in this import" : row.existing ? Object.keys(row.differences).length ? "Existing paper with metadata differences" : "Existing paper" : "New paper")}{done.has(index) ? ` · ${t("Imported")}` : ""}</small>
+        {!row.blocked && row.entry.exportLoss?.locatorFields.length ? <InlineNotice tone="warning">{t("BibTeX export omits {fields} from this reference.", { fields: row.entry.exportLoss.locatorFields.join(", ") })}</InlineNotice> : null}
+        {!row.blocked && row.entry.exportLoss?.literalAuthors.length ? <InlineNotice tone="warning">{t("BibTeX export drops the grouping around {authors}. Citation labels and sorting may change.", { authors: row.entry.exportLoss.literalAuthors.join(", ") })}</InlineNotice> : null}
+        {row.existing?.citekey && row.existing.citekey !== row.entry.citekey && <label><input type="checkbox" disabled={busy || done.has(index) || row.identifierConflict || row.duplicate} checked={(repairs[index] || []).includes("citekey")} onChange={(event) => setRepairs((current) => ({ ...current, [index]: event.target.checked ? [...(current[index] || []), "citekey"] : (current[index] || []).filter((name) => name !== "citekey") }))} />{t("Replace citation key explicitly")}: {row.existing.citekey} → {row.entry.citekey}</label>}
+        {row.existing && Object.entries(row.differences).map(([field, value]) => <label key={field}><input type="checkbox" disabled={busy || done.has(index) || row.identifierConflict || row.duplicate} checked={(repairs[index] || []).includes(field)} onChange={(event) => setRepairs((current) => ({ ...current, [index]: event.target.checked ? [...(current[index] || []), field] : (current[index] || []).filter((name) => name !== field) }))} />{t("Repair selected metadata")}: {field}: {JSON.stringify(row.existing![field as keyof MetadataPatch])} → {JSON.stringify(value)}</label>)}
       </div>
     </article>)}
-    <footer><button className="primary-button" disabled={busy || loading || !preview.some((row, index) => selected.has(index) && !done.has(index) && !row.duplicate && !row.keyConflict)} onClick={() => void apply()}>{t("Import selected references")}</button><button className="secondary-button" disabled={busy || loading} onClick={() => setExportText(exportBibliography(targetPapers))}>{t("Preview BibTeX export")}</button></footer>
+    <footer><button className="primary-button" disabled={busy || loading || !preview.some((row, index) => selected.has(index) && !done.has(index) && !row.blocked)} onClick={() => void apply()}>{t("Import selected references")}</button><button className="secondary-button" disabled={busy || loading} onClick={() => setExportText(exportBibliography(targetPapers))}>{t("Preview BibTeX export")}</button></footer>
     {exportText && <><textarea readOnly aria-label={t("BibTeX export preview")} value={exportText} /><button className="secondary-button" onClick={download}>{t("Download BibTeX")}</button></>}
   </Dialog>;
 }
