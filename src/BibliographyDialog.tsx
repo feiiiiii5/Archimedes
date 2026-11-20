@@ -77,13 +77,14 @@ export default function BibliographyDialog({ bridge, library, onClose, onChanged
         const existing = latest && matchBibliographyPaper(row.candidate, [latest]);
         const reference = existing ? paperWithLearnedIdentifiers(existing, row.entry.paper, row.candidate) : row.candidate;
         const fields = repairs[index] || [];
-        let paper = await bridge.addLibraryPaper(library.id, {
+        const importReference = {
           ...reference,
           id: fields.includes("citekey") ? existing?.id : undefined,
           source: "bibtex",
           citekey: row.entry.citekey,
           entry_type: row.entry.entryType,
-        });
+        };
+        let paper = await bridge.addLibraryPaper(library.id, importReference);
         if (!alive.current) return;
         const matchedExisting = existing?.id === paper.id;
         if (matchedExisting && fields.length) {
