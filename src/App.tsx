@@ -944,6 +944,13 @@ const previewBridge = {
   listEnvironmentVariables: async () => [],
   saveEnvironmentVariable: async () => { throw new Error("Environment variables require the desktop app."); },
   removeEnvironmentVariable: async () => { throw new Error("Environment variables require the desktop app."); },
+  cancelLiteratureSearch: async () => ({ cancelled: false }),
+  searchLiterature: async () => { throw new Error("Literature search requires the desktop app."); },
+  listLiteratureSearchHistory: async () => [],
+  saveLiteratureSearchHistory: async () => { throw new Error("Literature search history requires the desktop app."); },
+  onLiteratureSearchProgress: () => () => {},
+  generateLiteratureOutline: async () => { throw new Error("Literature outline requires the desktop app."); },
+  generateLiteratureReview: async () => { throw new Error("Literature review generation requires the desktop app."); },
   getWebSearchConfig: async () => ({ provider: "brave" as const, hasApiKey: false }),
   saveWebSearchConfig: async () => ({ provider: "brave" as const, hasApiKey: true }),
   readClipboardText: async () => "",
@@ -1226,6 +1233,7 @@ const FileCodeEditor = lazy(() => import("./FileCodeEditor"));
 const LibraryView = lazy(() => import("./LibraryView"));
 const DataChartsView = lazy(() => import("./DataChartsView"));
 const DataAnalysisView = lazy(() => import("./DataAnalysisView"));
+const LiteratureReviewView = lazy(() => import("./LiteratureReviewView"));
 const PaperToSlidesView = lazy(() => import("./PaperToSlidesView"));
 const ImageCreationView = lazy(() => import("./ImageCreationView"));
 const BenchmarkRadarView = lazy(() => import("./BenchmarkRadarView"));
@@ -1377,6 +1385,7 @@ function App() {
   const [imageCreationOpened, setImageCreationOpened] = useState(false);
   const [dataChartsOpened, setDataChartsOpened] = useState(false);
   const [dataAnalysisOpened, setDataAnalysisOpened] = useState(false);
+  const [literatureReviewOpened, setLiteratureReviewOpened] = useState(false);
   const [dailyStartMode, setDailyStartMode] = useState<DailyDiscoveryMode | "conference">("latest");
   const [libraryRefreshVersion, setLibraryRefreshVersion] = useState(0);
   const [messages, setMessages] = useState<Message[]>(initialMessages);
@@ -1504,7 +1513,7 @@ function App() {
   const fileEditorScopesRef = useRef<FileEditorScopes>({});
   const noteValuesRef = useRef<Record<string, string>>({});
   const noteKeyRef = useRef("draft");
-  const pendingAssistantDeltasRef = useRef(new Map<string, { delta: string; threadId?: string }>());
+  const pendingAssistantDeltasRef = useRef(new Map<string, string>());
   const assistantDeltaFrameRef = useRef<number | null>(null);
   const mainWorkspaceRef = useRef<HTMLDivElement | null>(null);
   const conversationScrollPositionsRef = useRef(new Map<string, number>());
@@ -2049,6 +2058,7 @@ function App() {
     if (section === "image-creation") setImageCreationOpened(true);
     if (section === "data-charts") setDataChartsOpened(true);
     if (section === "data-analysis") setDataAnalysisOpened(true);
+    if (section === "literature-review") setLiteratureReviewOpened(true);
     setMainSection(section);
   }
 
@@ -2124,15 +2134,18 @@ function App() {
     if (!pending.length) return;
     setMessages((current) => {
       let next = current;
-      for (const [streamId, update] of pending) {
+      for (const [turnId, delta] of pending) {
+        // IPC delivery can leave a delta behind the saved response for this turn.
+        if (next.some((message) => message.id === `${turnId}:assistant`)) continue;
+        const streamId = `${turnId}:stream`;
         const index = next.findIndex((message) => message.id === streamId);
         if (index < 0) {
           if (next === current) next = [...current];
-          next.push({ id: streamId, role: "assistant", text: update.delta });
+          next.push({ id: streamId, role: "assistant", text: delta });
           continue;
         }
         if (next === current) next = [...current];
-        next[index] = { ...next[index], text: `${next[index].text}${update.delta}` };
+        next[index] = { ...next[index], text: `${next[index].text}${delta}` };
       }
       return next;
     });
@@ -2140,12 +2153,8 @@ function App() {
 
   function queueAssistantDelta(event: AgentEvent) {
     if (!event.turnId || !event.delta) return;
-    const streamId = `${event.turnId}:stream`;
-    const existing = pendingAssistantDeltasRef.current.get(streamId);
-    pendingAssistantDeltasRef.current.set(streamId, {
-      delta: `${existing?.delta ?? ""}${event.delta}`,
-      threadId: event.threadId,
-    });
+    const existing = pendingAssistantDeltasRef.current.get(event.turnId) ?? "";
+    pendingAssistantDeltasRef.current.set(event.turnId, `${existing}${event.delta}`);
     if (assistantDeltaFrameRef.current === null) {
       assistantDeltaFrameRef.current = requestAnimationFrame(flushAssistantDeltas);
     }
@@ -3460,6 +3469,7 @@ function App() {
     reproduce: <ReproduceView bridge={desktopBridge} selectedId={reproduceId} onSelect={setReproduceId} />,
     "image-creation": <ImageCreationView active={mainSection === "image-creation"} onBrowseProceedings={() => { setDailyStartMode("conference"); setMainSection("daily"); }} />,
     "data-charts": <DataChartsView active={mainSection === "data-charts"} />,
+    "literature-review": <LiteratureReviewView key={`${workspace}:${activeProjectId || ""}`} bridge={desktopBridge} workspace={executionWorkspace} projectId={activeProjectId || ""} />,
     "data-analysis": <DataAnalysisView onAskAI={(text) => sendNoteToChat(text, "replace")} />,
     "paper-to-slides": <PaperToSlidesView bridge={desktopBridge} workspace={executionWorkspace} busy={agentBusy} onStart={async ({ pdfPath, backend, language, length, instructions, mineruToken }) => {
       const staged = await desktopBridge.stagePaperToSlidesPdf(executionWorkspace, pdfPath);
@@ -3473,7 +3483,7 @@ function App() {
   for (const entry of pluginEntries) {
     sidebarModuleContent[entry.id] = <PluginModuleView key={entry.id} entry={entry} />;
   }
-  const sidebarModuleOpen: Partial<Record<string, boolean>> = { "image-creation": imageCreationOpened, "data-charts": dataChartsOpened, "data-analysis": dataAnalysisOpened };
+  const sidebarModuleOpen: Partial<Record<string, boolean>> = { "image-creation": imageCreationOpened, "data-charts": dataChartsOpened, "data-analysis": dataAnalysisOpened, "literature-review": literatureReviewOpened };
 
   return (
     <main className={`codex-shell theme-${theme}${sidebarHidden ? " sidebar-hidden" : ""}`} style={{ "--sidebar-width": `${sidebarWidth}px` } as React.CSSProperties}>
