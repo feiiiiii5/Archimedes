@@ -187,12 +187,13 @@ export function parseBibliography(input: string): { entries: BibliographyEntry[]
   return { entries, warnings };
 }
 
-export function matchBibliographyPaper(incoming: AcademicSearchResult, papers: BibliographyPaper[], { strongOnly = false }: { strongOnly?: boolean } = {}) {
-  const fields = [
-    ['s2_id', (value: string) => value.trim().toLowerCase()], ['arxiv_id', arxiv], ['doi', doi],
-  ] as const;
-  const compatible = (paper: BibliographyPaper) => !fields.some(([field, normalize]) => incoming[field] && paper[field] && normalize(incoming[field]) !== normalize(paper[field]));
-  for (const [field, normalize] of fields) {
+const identifierFields = [
+  ['s2_id', (value: string) => value.trim().toLowerCase()], ['arxiv_id', arxiv], ['doi', doi],
+] as const;
+
+export function matchBibliographyPaper<T extends AcademicSearchResult>(incoming: AcademicSearchResult, papers: T[], { strongOnly = false }: { strongOnly?: boolean } = {}) {
+  const compatible = (paper: AcademicSearchResult) => !identifierFields.some(([field, normalize]) => incoming[field] && paper[field] && normalize(incoming[field]) !== normalize(paper[field]));
+  for (const [field, normalize] of identifierFields) {
     if (!incoming[field]) continue;
     const matched = papers.find(paper => paper[field] && normalize(incoming[field]) === normalize(paper[field]) && compatible(paper));
     if (matched) return matched;
@@ -242,4 +243,31 @@ export function exportBibliography(papers: BibliographyPaper[]) {
     });
     return `@${paper.entry_type || "article"}{${keys[index]},\n${Object.entries(values).filter(([, value]) => value).map(([field, value]) => `  ${field} = {${field === "author" ? paper.authors.map((author) => /\s+and\s+/i.test(author) ? `{${escape(author)}}` : escape(author)).join(" and ") : escape(value)}}`).join(",\n")}\n}`;
   }).join("\n\n") + "\n";
+}
+
+// Only retained rows can represent another import. A discarded title-only
+// match has no authority to hide a later entry with a different DOI.
+export function indexBibliographyBatch(entries: BibliographyEntry[]) {
+  const byIdentity = new Map<string, AcademicSearchResult[]>();
+  const repeatedRows = new Set<number>();
+  entries.forEach(({ paper }, index) => {
+    const identities = identifierFields.flatMap(([field, normalize]) =>
+      paper[field] ? [field + ":" + normalize(paper[field])] : []);
+    const normalizedTitle = title(paper.title);
+    if (normalizedTitle) identities.push("title:" + normalizedTitle);
+    const duplicate = identities.some(key => {
+      const candidates = byIdentity.get(key);
+      return candidates && matchBibliographyPaper(paper, candidates);
+    });
+    if (duplicate) {
+      repeatedRows.add(index);
+      return;
+    }
+    for (const identity of identities) {
+      const group = byIdentity.get(identity);
+      if (group) group.push(paper);
+      else byIdentity.set(identity, [paper]);
+    }
+  });
+  return repeatedRows;
 }
