@@ -1808,17 +1808,26 @@ interface ResearchThread {
   archived_at: string | null;
 }
 
-type ModelProviderId = "openai" | "anthropic" | "gemini" | "glm" | "minimax" | "deepseek" | "qwen" | "moonshot" | "openrouter" | "custom";
+type ModelProviderId = "openai" | "anthropic" | "gemini" | "glm" | "minimax" | "deepseek" | "qwen" | "moonshot" | "openrouter" | "opencode-go" | "custom";
 type WebSearchProviderId = "brave" | "tavily" | "exa" | "firecrawl";
 interface PublicWebSearchConfig { provider: WebSearchProviderId; hasApiKey: boolean; configuredProviders: WebSearchProviderId[] }
 
 type ModelRole = "agent" | "proactive";
+
+interface ModelSessionHeaderConfig {
+  name: string;
+  strategy: "thread" | "fixed" | "disabled";
+  value?: string;
+}
 
 interface ModelConfigInput {
   provider: ModelProviderId;
   baseUrl: string;
   model: string;
   apiKey?: string;
+  headers?: Record<string, string>;
+  sessionHeader?: ModelSessionHeaderConfig | null;
+  userAgent?: string;
   /** Proactive only: drop the dedicated model and inherit the main Agent's. */
   useAgent?: boolean;
 }
@@ -1827,6 +1836,9 @@ interface ModelCatalogInput {
   provider: ModelProviderId;
   baseUrl: string;
   apiKey?: string;
+  headers?: Record<string, string>;
+  sessionHeader?: ModelSessionHeaderConfig | null;
+  userAgent?: string;
 }
 
 interface ModelCatalogResponse {
@@ -1839,6 +1851,9 @@ interface PublicModelConfig {
   baseUrl: string;
   model: string;
   hasApiKey: boolean;
+  hasCustomHeaders?: boolean;
+  sessionHeader?: Omit<ModelSessionHeaderConfig, "value"> & { hasValue: boolean } | null;
+  userAgent?: string;
   source: "saved" | "environment" | "agent";
   role?: ModelRole;
   inheritedFromAgent?: boolean;
