@@ -8,7 +8,11 @@ const store = require("./store.cjs");
 const fixture = require("./test-support/bibliography-fixture.cjs");
 let dom, React, createRoot, scope;
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
-const t = (key) => key;
+let language = "en";
+const t = (key, values) => {
+  const template = language === "zh" ? scope.library[key] ?? key : key;
+  return values ? template.replace(/\{(\w+)\}/g, (placeholder, name) => values[name] ?? placeholder) : template;
+};
 before(async () => {
   dom = new JSDOM('<div id="root"></div>', { url: "http://localhost", pretendToBeVisual: true });
   for (const key of ["window", "document", "HTMLElement", "Node"]) global[key] = dom.window[key];
@@ -36,6 +40,7 @@ before(async () => {
     Object.assign(scope, result);
   }
   await load("bibliography.ts", ["parseBibliography", "bibliographyTitleKey", "indexBibliographyBatch", "exportBibliography", "matchBibliographyPaper", "hasConflictingBibliographyIdentifiers", "metadataDifferences", "paperWithLearnedIdentifiers", "citationKeyIdentity"]);
+  await load("i18n/translations/library.ts", ["library"]);
   await load("Tabs.tsx", ["Tabs", "Tab", "FilterGroup", "FilterButton"]);
   scope.conferenceCatalog = require("../shared/conferences.json");
   scope.ReactMarkdown = ({ children }) => React.createElement("span", null, children); scope.remarkMath = () => {}; scope.rehypeKatex = () => {};
@@ -78,6 +83,56 @@ test("a redundant title-only row cannot hide a later paper with a distinct DOI",
     '@article{first,title={A different work},doi={10.5555/three}}',
   ].join("\n"));
   assert.deepEqual([...scope.indexBibliographyBatch(batch.entries).repeatedRows], [1, 3]);
+});
+
+test("the BibTeX preview localizes parser warnings without losing their context or valid entries", async () => {
+  const baseline = scope.parseBibliography(fixture.warningBibtex);
+  assert.deepEqual(baseline.warnings, ["Skipped @string directive", "needsTitle: Missing title"]);
+  const data = database("Localized BibTeX warnings");
+  let unmount;
+  try {
+    language = "zh";
+    const library = data.db.listLibraries(data.project.id)[0];
+    unmount = await mount(scope.BibliographyDialog, { bridge: data.bridge, library, onClose() {}, onChanged: async () => {} });
+    await input(document.querySelector('[aria-label="BibTeX 原文"]'), fixture.warningBibtex);
+    assert.deepEqual(
+      [...document.querySelectorAll('[role="alert"]')].map((notice) => notice.textContent),
+      ["已跳过 @string 指令", "needsTitle：缺少标题"],
+    );
+    await click("导入所选文献");
+    assert.deepEqual(data.db.listPapers(library.id).map((paper) => paper.citekey), ["handoff2026"]);
+  } finally {
+    if (unmount) await unmount();
+    language = "en";
+    data.close();
+  }
+});
+
+test("the preview warns about article data and author grouping that BibTeX export omits", async () => {
+  const [reference] = scope.parseBibliography(fixture.lossyBibtex).entries;
+  assert.deepEqual(reference.exportLoss, { locatorFields: ["volume", "number", "pages"], literalAuthors: ["Institute for Calibration"] });
+  const [ordinary] = scope.parseBibliography('@article{ordinary, title={A separate reference}, author={{Jane} Doe and {Institute for Light and Optics}}}').entries;
+  assert.equal(ordinary.exportLoss, undefined, "partial name braces and preserved groups do not warn");
+  const data = database("BibTeX export loss");
+  let unmount;
+  try {
+    const library = data.db.listLibraries(data.project.id)[0];
+    unmount = await mount(scope.BibliographyDialog, { bridge: data.bridge, library, onClose() {}, onChanged: async () => {} });
+    await input(document.querySelector('[aria-label="BibTeX source"]'), fixture.lossyBibtex);
+    assert.deepEqual([...document.querySelectorAll(".external-paper [role=alert]")].map((notice) => notice.textContent), [
+      "BibTeX export omits volume, number, pages from this reference.",
+      "BibTeX export drops the grouping around Institute for Calibration. Citation labels and sorting may change.",
+    ]);
+    await click("Import selected references");
+    const [saved] = data.db.listPapers(library.id);
+    assert.equal(saved.citekey, "opticalCalibration");
+    const exported = scope.exportBibliography([saved]);
+    assert.doesNotMatch(exported, /\b(volume|number|pages)\s*=/);
+    assert.match(exported, /author = \{Institute for Calibration\}/);
+  } finally {
+    if (unmount) await unmount();
+    data.close();
+  }
 });
 
 test("a local title-only candidate cannot override a conflict-free global strong identifier", () => {
